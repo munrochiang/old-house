@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>台中舊家</title>
+<style>
+  :root { --fg: #1f2328; --muted: #6a7078; --accent: #d9542f; --panel: rgba(255,255,255,0.92); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #e9e6e0; font-family: -apple-system, "PingFang TC", "Noto Sans TC", "Heiti TC", sans-serif; color: var(--fg); }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .panel { position: fixed; background: var(--panel); border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,0.12); }
+  #top { top: 12px; left: 12px; padding: 10px 14px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; max-width: calc(100% - 48px); }
+  #top h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  #top .sub { font-size: 13px; color: var(--muted); }
+  .btns { display: flex; gap: 6px; }
+  button { font: inherit; font-size: 14px; border: 1px solid #d0ccc4; background: #fff; border-radius: 8px; padding: 6px 12px; cursor: pointer; color: var(--fg); }
+  button.on { background: var(--fg); color: #fff; border-color: var(--fg); }
+  button:hover { border-color: #888; }
+  #hint { bottom: 14px; left: 50%; transform: translateX(-50%); padding: 8px 14px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+  #strip { bottom: 12px; left: 50%; transform: translateX(-50%); padding: 8px; display: none; gap: 6px; max-width: calc(100% - 300px); overflow-x: auto; }
+  #strip img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; cursor: pointer; border: 2px solid transparent; }
+  #strip img.on { border-color: var(--accent); }
+  #mini { left: 12px; bottom: 12px; padding: 6px; display: none; }
+  #mini canvas { display: block; cursor: pointer; }
+  #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.25s; }
+  #label { position: fixed; pointer-events: none; padding: 3px 8px; border-radius: 6px; background: rgba(0,0,0,0.72); color: #fff; font-size: 13px; display: none; white-space: nowrap; }
+  #loading { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 10px 16px; display: none; }
+  @media (max-width: 700px) { #strip { max-width: calc(100% - 24px); bottom: 190px; } #hint { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="top" class="panel">
+  <h1>台中舊家</h1>
+  <span class="sub" id="where">3D 模型</span>
+  <div class="btns" id="floorBtns"></div>
+  <button id="texBtn" style="display:none">材質</button>
+  <button id="back" style="display:none">← 回 3D 模型</button>
+</div>
+<div id="hint" class="panel">拖曳旋轉、滾輪縮放；點紅色圓點進入實景</div>
+<div id="strip" class="panel"></div>
+<div id="mini" class="panel"><canvas width="140" height="390"></canvas></div>
+<div id="label"></div>
+<div id="loading" class="panel">載入照片中…</div>
+<div id="fade"></div>
+<script src="model.js?v=20261222h"></script>
+<script src="floors/1F.js?v=20261222h"></script>
+<script src="floors/2F.js?v=20261222h"></script>
+<script src="floors/3F.js?v=20261222h"></script>
+<script src="floors/1F.mat.js?v=20261222h" onerror="0"></script>
+<script src="floors/2F.mat.js?v=20261222h" onerror="0"></script>
+<script src="floors/3F.mat.js?v=20261222h" onerror="0"></script>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { materialBox, specFor } from './materials.js?v=20261222h';
+
+const M = window.MODEL;
+const FLOORS = M.floors;
+const floorById = Object.fromEntries(FLOORS.map(f => [f.id, f]));
+const POSE = await fetch('pano/pose.json').then(r => r.json()).catch(() => ({}));
+
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+// ---------------------------------------------------------------- dollhouse
+const house = new THREE.Scene();
+house.background = new THREE.Color('#e9e6e0');
+house.add(new THREE.HemisphereLight('#ffffff', '#8a8070', 1.3));
+house.add(new THREE.AmbientLight('#ffffff', 0.9)); // 背光的白牆不要變灰
+const sun = new THREE.DirectionalLight('#ffffff', 1.1); sun.position.set(8, 20, -6); house.add(sun);
+const cam3 = new THREE.PerspectiveCamera(40, 1, 0.1, 200);
+cam3.position.set(15, 18, -11);
+const orbit = new OrbitControls(cam3, canvas);
+orbit.target.set(1.9, 3.5, 6); orbit.enableDamping = true; orbit.maxPolarAngle = Math.PI * 0.49; orbit.minDistance = 3; orbit.maxDistance = 45;
+orbit.update();
+
+const matCache = {};
+function mat(color, opts = {}) {
+  const k = color + JSON.stringify(opts);
+  if (!matCache[k]) matCache[k] = new THREE.MeshLambertMaterial({ color, ...opts });
+  return matCache[k];
+}
+function boxMesh(x, y, z, material) {
+  const g = new THREE.BoxGeometry(x[1] - x[0], y[1] - y[0], z[1] - z[0]);
+  const m = new THREE.Mesh(g, material);
+  m.position.set((x[0] + x[1]) / 2, (y[0] + y[1]) / 2, (z[0] + z[1]) / 2);
+  return m;
+}
+// 材質版的盒子：floors/<F>.mat.js 有描述就照描述重畫（materials.js），沒有就只畫純色
+const matPairs = []; // [純色 mesh, 材質 mesh]
+function addBox(g, fid, key, b, plain, own = false) {
+  g.add(plain);
+  const spec = specFor(OH.mats[fid], key, b);
+  if (!spec) return null;
+  const m = materialBox(b, spec, own); g.add(m); matPairs.push([plain, m]);
+  return m;
+}
+function textSprite(text, size = 0.32, color = '#2b2b2b', bg = 'rgba(255,255,255,0.82)', overlay = false) {
+  const c = document.createElement('canvas'); const ctx = c.getContext('2d');
+  const fs = 64; ctx.font = `600 ${fs}px -apple-system, "PingFang TC", "Heiti TC", sans-serif`;
+  const w = Math.ceil(ctx.measureText(text).width) + 40; c.width = w; c.height = fs + 30;
+  ctx.font = `600 ${fs}px -apple-system, "PingFang TC", "Heiti TC", sans-serif`;
+  ctx.fillStyle = bg; ctx.beginPath(); ctx.roundRect(0, 0, w, c.height, 18); ctx.fill();
+  ctx.fillStyle = color; ctx.textBaseline = 'middle'; ctx.fillText(text, 20, c.height / 2 + 2);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: overlay ? false : true, transparent: true }));
+  s.scale.set(size * w / c.height, size, 1); s.renderOrder = 10;
+  return s;
+}
+
+const floorGroups = {}; const extWalls = []; const markers = []; const windowsMeshes = [];
+for (const f of FLOORS) {
+  const g = new THREE.Group(); g.position.y = f.y; g.position.z = f.dz || 0; floorGroups[f.id] = g; house.add(g);
+  f.rooms.forEach((r, i) => {
+    addBox(g, f.id, `room:${i}`, { x: r.x, y: [-0.06, 0], z: r.z }, boxMesh(r.x, [-0.06, 0], r.z, mat(r.c)));
+    if (r.name && !r.nolabel) {
+      const s = textSprite(r.name, 0.34); const L = r.label || [(r.x[0] + r.x[1]) / 2, (r.z[0] + r.z[1]) / 2];
+      s.position.set(L[0], f.h + 0.3, L[1]); s.userData.label = true; g.add(s);
+    }
+  });
+  f.walls.forEach((w, i) => {
+    const m = boxMesh(w.x, w.y, w.z, mat(w.c));
+    if (w.ext) m.material = new THREE.MeshLambertMaterial({ color: w.c, transparent: true, opacity: 1 });
+    const t = addBox(g, f.id, `wall:${i}`, w, m, w.ext);
+    if (w.ext) {
+      const n = w.x[1] <= 0 ? [-1, 0] : w.x[0] >= M.W ? [1, 0] : (w.z[1] - w.z[0] < 0.5 && (w.z[0] + w.z[1]) / 2 < 5) ? [0, -1] : [0, 1];
+      m.userData.n = n; extWalls.push(m);
+      if (t) { t.material.transparent = true; t.userData.n = n; extWalls.push(t); }
+    }
+  });
+  for (const w of (f.windows || [])) { const m = boxMesh(w.x, w.y, w.z, new THREE.MeshLambertMaterial({ color: '#9cc9e8', transparent: true, opacity: 0.55 })); m.userData.win = true; g.add(m); windowsMeshes.push(m); }
+  f.furniture.forEach((b, i) => {
+    if (b.y[0] >= 2.2) return; // 吊扇、燈、橫樑、頂天的上櫃門：從上往下看會擋住整層，娃娃屋裡不畫（資料仍保留）
+    const material = b.glass ? new THREE.MeshLambertMaterial({ color: '#bfe0f0', transparent: true, opacity: 0.35 }) : mat(b.c);
+    let m;
+    if (b.cyl) {
+      const r = Math.min(b.x[1] - b.x[0], b.z[1] - b.z[0]) / 2;
+      m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, b.y[1] - b.y[0], 24), material);
+      m.position.set((b.x[0] + b.x[1]) / 2, (b.y[0] + b.y[1]) / 2, (b.z[0] + b.z[1]) / 2);
+    } else m = boxMesh(b.x, b.y, b.z, material);
+    if (b.rot) m.rotation.y = THREE.MathUtils.degToRad(b.rot); // 繞中心、從上往下看（北在上）逆時針為正
+    if (b.cyl || b.glass) {
+      g.add(m); const sp = !b.glass && specFor(OH.mats[f.id], `furn:${i}`, b);
+      if (sp) { const m2 = m.clone(); m2.material = mat(sp.c); g.add(m2); matPairs.push([m, m2]); }
+    } else addBox(g, f.id, `furn:${i}`, b, m);
+  });
+  f.stairs.forEach((s, si) => {
+    const n = s.n; const rise = (s.h1 - s.h0) / Math.max(n, 1);
+    for (let i = 0; i < n; i++) {
+      let x = s.x, z = s.z; const t0 = i / n, t1 = (i + 1) / n;
+      if (s.dir === '+x') x = [s.x[0] + (s.x[1] - s.x[0]) * t0, s.x[0] + (s.x[1] - s.x[0]) * t1];
+      if (s.dir === '-x') x = [s.x[1] - (s.x[1] - s.x[0]) * t1, s.x[1] - (s.x[1] - s.x[0]) * t0];
+      if (s.dir === '+z') z = [s.z[0] + (s.z[1] - s.z[0]) * t0, s.z[0] + (s.z[1] - s.z[0]) * t1];
+      if (s.dir === '-z') z = [s.z[1] - (s.z[1] - s.z[0]) * t1, s.z[1] - (s.z[1] - s.z[0]) * t0];
+      const top = s.dir === 'flat' ? s.h1 : s.h0 + rise * (i + 1);
+      const y = [Math.max(top - 0.06, s.h0 - 0.06), top];
+      addBox(g, f.id, `stair:${si}`, { x, y, z }, boxMesh(x, y, z, mat(s.c)));
+    }
+  });
+}
+for (const vp of M.vps) {
+  const f = floorById[vp.floor];
+  const grp = new THREE.Group(); grp.position.set(vp.x, 0, vp.z);
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 14), new THREE.MeshBasicMaterial({ color: '#d9542f' }));
+  ball.position.y = vp.h; grp.add(ball);
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, vp.h, 6), new THREE.MeshBasicMaterial({ color: '#d9542f' }));
+  stem.position.y = vp.h / 2; grp.add(stem);
+  const a = THREE.MathUtils.degToRad(vp.heading);
+  const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.28, 12), new THREE.MeshBasicMaterial({ color: '#d9542f' }));
+  arrow.position.set(Math.sin(a) * 0.25, vp.h, -Math.cos(a) * 0.25); arrow.rotation.set(Math.PI / 2, 0, 0);
+  arrow.lookAt(new THREE.Vector3(Math.sin(a), vp.h, -Math.cos(a)).multiplyScalar(2)); arrow.rotateX(Math.PI / 2); grp.add(arrow);
+  ball.userData.vp = vp; markers.push(ball);
+  floorGroups[vp.floor].add(grp);
+}
+
+let shownFloor = 'all';
+const EXPLODE = 1.7;
+function showFloor(id) {
+  shownFloor = id;
+  const idx = id === 'all' ? 99 : FLOORS.findIndex(f => f.id === id);
+  // 全部：樓層上下拉開（爆炸圖），才看得到下層內部
+  FLOORS.forEach((f, i) => { const g = floorGroups[f.id]; g.visible = id === 'all' ? true : i === idx; g.position.y = f.y + (id === 'all' ? i * EXPLODE : 0); });
+  const target = id === 'all' ? 3.5 + EXPLODE : floorById[id].y + 0.8;
+  orbit.target.y = target;
+  document.querySelectorAll('#floorBtns button').forEach(b => b.classList.toggle('on', b.dataset.f === id));
+}
+const fb = document.getElementById('floorBtns');
+for (const [id, label] of [['all', '全部'], ['1F', '1F'], ['2F', '2F'], ['3F', '3F']]) {
+  const b = document.createElement('button'); b.textContent = label; b.dataset.f = id; b.onclick = () => showFloor(id); fb.appendChild(b);
+}
+showFloor('all');
+let texOn = false;
+function setTex(on) {
+  texOn = on;
+  for (const [p, t] of matPairs) { p.visible = !on; t.visible = on; }
+  for (const w of windowsMeshes) w.material.opacity = on ? 0.35 : 0.55;
+  const b = document.getElementById('texBtn'); b.classList.toggle('on', on); b.textContent = on ? '材質' : '純色';
+}
+if (matPairs.length) { const b = document.getElementById('texBtn'); b.style.display = ''; b.onclick = () => setTex(!texOn); setTex(true); }
+
+// ---------------------------------------------------------------- panorama
+const pano = new THREE.Scene();
+const camP = new THREE.PerspectiveCamera(75, 1, 0.05, 100);
+const loader = new THREE.TextureLoader();
+const texCache = new Map();
+function loadTex(key) {
+  if (!texCache.has(key)) texCache.set(key, new Promise((res, rej) => loader.load(`pano/${key}.jpg`, t => { t.colorSpace = THREE.SRGBColorSpace; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 8; res(t); }, undefined, rej)));
+  return texCache.get(key);
+}
+const sphereMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  uniforms: { tex: { value: null }, A: { value: new THREE.Matrix3() }, center: { value: new THREE.Vector3() } },
+  vertexShader: `varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+  fragmentShader: `
+    uniform sampler2D tex; uniform mat3 A; uniform vec3 center; varying vec3 vW;
+    const float PI = 3.141592653589793;
+    void main(){
+      vec3 d = normalize(vW - center);
+      vec3 r = A * d;
+      float lon = atan(r.x, r.z);
+      if (abs(lon) > PI * 0.5) { float k = 0.10 + 0.04 * (1.0 - abs(d.y)); gl_FragColor = vec4(vec3(k), 1.0); return; }
+      float lat = asin(clamp(r.y, -1.0, 1.0));
+      vec4 c = texture2D(tex, vec2(lon / PI + 0.5, lat / PI + 0.5));
+      float edge = smoothstep(PI * 0.5, PI * 0.47, abs(lon));
+      gl_FragColor = vec4(mix(vec3(0.10), c.rgb, edge), 1.0);
+      #include <colorspace_fragment>
+    }`,
+});
+const sphere = new THREE.Mesh(new THREE.SphereGeometry(30, 64, 48), sphereMat);
+pano.add(sphere);
+const hotGroup = new THREE.Group(); pano.add(hotGroup);
+
+function poseMatrix(key, heading) {
+  const p = POSE[key] || { pitch: 0, roll: 0 };
+  const P = -THREE.MathUtils.degToRad(p.pitch), R = -THREE.MathUtils.degToRad(p.roll);
+  const Rx = new THREE.Matrix3().set(1, 0, 0, 0, Math.cos(P), -Math.sin(P), 0, Math.sin(P), Math.cos(P));
+  const Rz = new THREE.Matrix3().set(Math.cos(R), -Math.sin(R), 0, Math.sin(R), Math.cos(R), 0, 0, 0, 1);
+  const L = new THREE.Matrix3().multiplyMatrices(Rz, Rx).transpose();
+  const h = THREE.MathUtils.degToRad(heading);
+  const Bm = new THREE.Matrix3().set(Math.cos(h), 0, Math.sin(h), 0, 1, 0, Math.sin(h), 0, -Math.cos(h));
+  return new THREE.Matrix3().multiplyMatrices(L, Bm);
+}
+
+let mode = 'house', cur = null, curPhoto = null, yaw = 0, pitch = 0;
+const eyeOf = vp => new THREE.Vector3(vp.x, floorById[vp.floor].y + vp.h, vp.z);
+const UP2 = [['din-n', '上樓到 2 樓', [0.47, 9.2]]], UP3 = [['corr3', '上樓到 3 樓', [3.0, 11.2]]];
+const LINKS = { 'corr3': [['stair2', '下樓到 2 樓', [3.1, 11.05]]], 'stair2': UP3, 'stair2u': UP3,
+  'din-n': [['cnt', '下樓到 1 樓', [0.47, 8.4]]], 'din-s': [['cnt', '下樓到 1 樓', [0.47, 8.6]]], 'liv': [], 'cnt': UP2, 'cntN': UP2, 'cnt2': UP2 };
+
+function buildHotspots(vp) {
+  hotGroup.clear();
+  const f = floorById[vp.floor];
+  const list = M.vps.filter(o => o.floor === vp.floor && o.id !== vp.id).map(o => ({ to: o, name: o.name, x: o.x, z: o.z }));
+  for (const [to, name, at] of (LINKS[vp.id] || [])) list.push({ to: M.vps.find(v => v.id === to), name, x: at[0], z: at[1], stair: true });
+  list.forEach((h, i) => { h.lift = 0; for (let j = 0; j < i; j++) { const o = list[j]; if (Math.hypot(o.x - h.x, o.z - h.z) < 1.0) h.lift = Math.max(h.lift, o.lift + 0.14); } });
+  for (const h of list) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.24, 40), new THREE.MeshBasicMaterial({ color: h.stair ? '#3a8f4f' : '#ffffff', transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthTest: false }));
+    ring.rotation.x = -Math.PI / 2; ring.position.set(h.x, f.y + 0.02, h.z); ring.renderOrder = 5; ring.userData.hot = h;
+    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.1, 30), new THREE.MeshBasicMaterial({ color: h.stair ? '#3a8f4f' : '#d9542f', transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthTest: false }));
+    dot.rotation.x = -Math.PI / 2; dot.position.copy(ring.position); dot.renderOrder = 6; dot.userData.hot = h;
+    const s = textSprite(h.name, 0.16, '#fff', 'rgba(0,0,0,0.65)', true); s.position.set(h.x, f.y + 0.32 + h.lift, h.z); s.userData.hot = h;
+    hotGroup.add(ring, dot, s);
+  }
+}
+
+async function showPhoto(key, first = false) {
+  const prevKey = first ? null : curPhoto;
+  curPhoto = key;
+  document.getElementById('loading').style.display = 'block';
+  const t = await loadTex(key);
+  document.getElementById('loading').style.display = 'none';
+  sphereMat.uniforms.tex.value = t;
+  const hd = k => (cur.headings && cur.headings[k] != null) ? cur.headings[k] : cur.heading;
+  if (prevKey && hd(prevKey) !== hd(key)) yaw += THREE.MathUtils.degToRad(hd(key) - hd(prevKey));
+  sphereMat.uniforms.A.value = poseMatrix(key, hd(key));
+  document.querySelectorAll('#strip img').forEach(i => i.classList.toggle('on', i.dataset.k === key));
+  for (const k of cur.photos) if (k !== key) loadTex(k);
+}
+
+const fade = document.getElementById('fade');
+async function enterPano(vp, keepView = false) {
+  fade.style.opacity = 1; await new Promise(r => setTimeout(r, 230));
+  const prevYaw = yaw;
+  cur = vp; mode = 'pano';
+  const e = eyeOf(vp); sphere.position.copy(e); sphereMat.uniforms.center.value.copy(e); camP.position.copy(e);
+  if (!keepView) { yaw = THREE.MathUtils.degToRad(vp.heading); pitch = -0.08; } else yaw = prevYaw;
+  buildHotspots(vp);
+  const strip = document.getElementById('strip'); strip.innerHTML = '';
+  for (const k of vp.photos) { const i = document.createElement('img'); i.src = `pano/${k}_t.jpg`; i.dataset.k = k; i.title = `照片 ${k}`; i.onclick = () => showPhoto(k); strip.appendChild(i); }
+  strip.style.display = vp.photos.length > 1 ? 'flex' : 'none';
+  await showPhoto(vp.photos[0], true);
+  document.getElementById('where').textContent = `${floorById[vp.floor].name}・${vp.name}`;
+  document.getElementById('back').style.display = ''; document.getElementById('floorBtns').style.display = 'none';
+  document.getElementById('mini').style.display = 'block';
+  document.getElementById('hint').textContent = '拖曳轉頭、滾輪拉近；點地上的圓圈走過去；這組照片只拍到前方 180°';
+  drawMini();
+  fade.style.opacity = 0;
+}
+function leavePano() {
+  mode = 'house'; cur = null;
+  document.getElementById('where').textContent = '3D 模型';
+  document.getElementById('back').style.display = 'none'; document.getElementById('floorBtns').style.display = '';
+  document.getElementById('strip').style.display = 'none'; document.getElementById('mini').style.display = 'none';
+  document.getElementById('hint').textContent = '拖曳旋轉、滾輪縮放；點紅色圓點進入實景';
+}
+document.getElementById('back').onclick = leavePano;
+
+// ---------------------------------------------------------------- minimap
+const mini = document.querySelector('#mini canvas'); const mctx = mini.getContext('2d');
+const MS = 31, MO = [9, 10];
+function drawMini() {
+  if (!cur) return;
+  const f = floorById[cur.floor]; const g = mctx; g.clearRect(0, 0, mini.width, mini.height);
+  const P = (x, z) => [MO[0] + x * MS, MO[1] + z * MS];
+  for (const r of f.rooms) { const [a, b] = P(r.x[0], r.z[0]); g.fillStyle = r.c; g.fillRect(a, b, (r.x[1] - r.x[0]) * MS, (r.z[1] - r.z[0]) * MS); }
+  g.fillStyle = '#5a5550';
+  for (const w of f.walls) { if (w.y[1] < 1.0) continue; const [a, b] = P(w.x[0], w.z[0]); g.fillRect(a, b, Math.max(1.5, (w.x[1] - w.x[0]) * MS), Math.max(1.5, (w.z[1] - w.z[0]) * MS)); }
+  for (const o of M.vps.filter(v => v.floor === cur.floor)) {
+    const [a, b] = P(o.x, o.z); g.beginPath(); g.arc(a, b, o.id === cur.id ? 6 : 4.5, 0, 7); g.fillStyle = o.id === cur.id ? '#d9542f' : '#fff'; g.fill(); g.strokeStyle = '#d9542f'; g.lineWidth = 1.5; g.stroke();
+  }
+  const [cx, cz] = P(cur.x, cur.z); const fovH = THREE.MathUtils.degToRad(camP.fov) * camP.aspect;
+  g.beginPath(); g.moveTo(cx, cz); g.arc(cx, cz, 26, yaw - Math.PI / 2 - fovH / 2, yaw - Math.PI / 2 + fovH / 2); g.closePath(); g.fillStyle = 'rgba(217,84,47,0.28)'; g.fill();
+  g.fillStyle = '#333'; g.font = '11px -apple-system, "PingFang TC", sans-serif'; g.fillText(f.id + '　▲前面', 8, mini.height - 5);
+}
+mini.addEventListener('click', ev => {
+  if (!cur) return; const r = mini.getBoundingClientRect();
+  const x = (ev.clientX - r.left) * mini.width / r.width, z = (ev.clientY - r.top) * mini.height / r.height;
+  let best = null, bd = 1e9;
+  for (const o of M.vps.filter(v => v.floor === cur.floor)) { const dx = MO[0] + o.x * MS - x, dz = MO[1] + o.z * MS - z; const d = dx * dx + dz * dz; if (d < bd) { bd = d; best = o; } }
+  if (best && bd < 400 && best.id !== cur.id) enterPano(best);
+});
+
+// ---------------------------------------------------------------- input
+const ray = new THREE.Raycaster(); const ndc = new THREE.Vector2();
+let down = null, dragged = false;
+canvas.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, yaw, pitch }; dragged = false; if (mode === 'pano') canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if (down && (Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y) > 4)) dragged = true;
+  if (mode === 'pano' && down) {
+    const k = THREE.MathUtils.degToRad(camP.fov) / canvas.clientHeight;
+    yaw = down.yaw - (e.clientX - down.x) * k; pitch = THREE.MathUtils.clamp(down.pitch + (e.clientY - down.y) * k, -1.45, 1.45);
+  }
+  hover(e);
+});
+canvas.addEventListener('pointerup', e => { if (!dragged) click(e); down = null; });
+canvas.addEventListener('wheel', e => { if (mode === 'pano') { camP.fov = THREE.MathUtils.clamp(camP.fov + e.deltaY * 0.04, 30, 100); camP.updateProjectionMatrix(); } }, { passive: true });
+function pick(e, objs, camera) {
+  const r = canvas.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera); return ray.intersectObjects(objs, false)[0];
+}
+const label = document.getElementById('label');
+function hover(e) {
+  let txt = null;
+  if (mode === 'house') { const h = pick(e, markers.filter(m => m.parent.parent.visible), cam3); if (h) txt = h.object.userData.vp.name; }
+  else { const h = pick(e, hotGroup.children, camP); if (h) txt = h.object.userData.hot.name; }
+  canvas.style.cursor = txt ? 'pointer' : (mode === 'pano' ? 'grab' : 'default');
+  if (txt) { label.textContent = txt; label.style.display = 'block'; label.style.left = (e.clientX + 14) + 'px'; label.style.top = (e.clientY + 10) + 'px'; }
+  else label.style.display = 'none';
+}
+function click(e) {
+  if (mode === 'house') { const h = pick(e, markers.filter(m => m.parent.parent.visible), cam3); if (h) enterPano(h.object.userData.vp); }
+  else { const h = pick(e, hotGroup.children, camP); if (h) enterPano(h.object.userData.hot.to); }
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && mode === 'pano') leavePano(); });
+
+// ---------------------------------------------------------------- loop
+function resize() {
+  const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false);
+  cam3.aspect = w / h; cam3.updateProjectionMatrix(); camP.aspect = w / h; camP.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+const tmp = new THREE.Vector3();
+renderer.setAnimationLoop(() => {
+  if (mode === 'house') {
+    orbit.update();
+    for (const w of extWalls) {
+      const [nx, nz] = w.userData.n; w.getWorldPosition(tmp);
+      const out = (cam3.position.x - tmp.x) * nx + (cam3.position.z - tmp.z) * nz > 0;
+      for (const mm of (Array.isArray(w.material) ? w.material : [w.material])) { mm.transparent = true; mm.opacity = out ? 0.12 : 1; mm.depthWrite = !out; }
+    }
+    renderer.render(house, cam3);
+  } else {
+    camP.lookAt(camP.position.x + Math.sin(yaw) * Math.cos(pitch), camP.position.y + Math.sin(pitch), camP.position.z - Math.cos(yaw) * Math.cos(pitch));
+    renderer.render(pano, camP); drawMini();
+  }
+});
+window.__app = { enterPano, leavePano, showFloor, setTex, matPairs, M, get yaw() { return yaw; }, set yaw(v) { yaw = v; }, get pitch() { return pitch; }, set pitch(v) { pitch = v; }, cam3, orbit };
+</script>
+</body>
+</html>
